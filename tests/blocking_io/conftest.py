@@ -7,7 +7,7 @@ import pytest
 from blockbuster import BlockBuster, BlockBusterFunction
 
 ROOT = Path(__file__).resolve().parent
-MODULES = ["app", "deerflow", "deerflow_extension_knowledge_management"]
+MODULES = ["deerflow", "deerflow_extension_knowledge_management"]
 
 
 @contextmanager

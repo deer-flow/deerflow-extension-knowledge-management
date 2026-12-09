@@ -489,3 +489,38 @@ async def test_unavailable_credential_is_local_service_failure(api, monkeypatch,
     assert "reconcile" not in response.text
     if credential:
         assert credential not in caplog.text + response.text
+
+
+@pytest.mark.asyncio
+async def test_ingested_document_flows_through_existing_scope_and_citations(management):
+    from deerflow_extension_knowledge_management.contracts import IngestRequest, ManagementContext
+
+    from deerflow.knowledge import KnowledgeRequestContext, format_result, sources_from_messages
+
+    weknora = pytest.importorskip("deerflow_extension_weknora")
+
+    provider, _, state = management
+    result = await provider.ingest(ManagementContext(ExtensionPrincipal("alice", is_admin=True)), "local", "kb-1", IngestRequest(kind="manual", title="Guide", content="Cedar evidence"))
+    state["status"] = "completed"
+    result = await provider.status(ManagementContext(ExtensionPrincipal("alice", is_admin=True)), "local", "kb-1", result.document_id)
+    assert result.searchable
+
+    def read_handler(request):
+        path = request.url.path
+        if path == "/api/v1/knowledge-bases":
+            data = [{"id": "kb-1", "name": "Guide"}]
+        elif path.endswith("hybrid-search"):
+            assert json.loads(request.content)["knowledge_ids"] == [result.document_id]
+            data = [{"knowledge_id": result.document_id, "content": "Cedar evidence", "knowledge_title": "Guide", "score": 0.8}]
+        else:
+            data = {"id": result.document_id, "knowledge_base_id": "kb-1", "parse_status": "completed", "enable_status": "enabled", "title": "Guide"}
+        return httpx.Response(200, json={"success": True, "data": data})
+
+    retrieval = weknora.WeKnoraProvider({"spaces": [{"base_url": "https://weknora.example", "tenant_id": "1", "api_key_env": "MANAGEMENT_TEST_KEY", "user_ids": ["alice"]}]}, transport=httpx.MockTransport(read_handler))
+    scope = {"version": 1, "mode": "selected", "dataset_ids": [result.dataset_id], "document_filters": [{"dataset_id": result.dataset_id, "document_ids": [result.document_id]}]}
+    found = await retrieval.search_scoped("Cedar", context=KnowledgeRequestContext("alice", "lead_agent", scope))
+    content, artifact = format_result(found)
+    replay = json.loads(json.dumps({"type": "tool", "content": content, "artifact": artifact}))
+    sources = sources_from_messages([replay])
+    assert len(sources) == 1 and sources[0].provider == "weknora"
+    assert sources[0].excerpt == "Cedar evidence"
